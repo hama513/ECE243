@@ -1,0 +1,138 @@
+module PS2_Main (
+    // Inputs
+    CLOCK_50,
+    KEY,
+
+    // Bidirectional
+    PS2_CLK,
+    PS2_DAT,
+    
+    // Outputs
+    HEX0,
+    HEX1,
+    HEX2,
+    HEX3,
+    HEX4,
+    HEX5,
+    HEX6,
+    HEX7,
+    audio_out
+);
+
+/*****************************************************************************
+ *                             Port Declarations                             *
+ *****************************************************************************/
+
+// Inputs
+input               CLOCK_50;
+input       [3:0]   KEY;
+
+// Bidirectionals
+input               PS2_CLK;
+input               PS2_DAT;
+
+// Outputs
+output      [6:0]   HEX0;
+output      [6:0]   HEX1;
+output      [6:0]   HEX2;
+output      [6:0]   HEX3;
+output      [6:0]   HEX4;
+output      [6:0]   HEX5;
+output      [6:0]   HEX6;
+output      [6:0]   HEX7;
+output      [15:0]  audio_out;
+
+/*****************************************************************************
+ *                 Internal Wires and Registers Declarations                 *
+ *****************************************************************************/
+
+wire        [7:0]   ps2_key_data;
+wire                ps2_key_pressed;
+
+reg                 break_pending;
+reg         [255:0] key_down;
+
+/*****************************************************************************
+ *                             Sequential Logic                              *
+ *****************************************************************************/
+
+always @(posedge CLOCK_50) begin
+    if (KEY[0] == 1'b0) begin
+        break_pending <= 1'b0;
+        key_down      <= 256'b0;
+    end else if (ps2_key_pressed) begin
+        case (ps2_key_data)
+            8'hF0: begin
+                break_pending <= 1'b1;
+            end
+            8'hE0: begin
+                // Extended code (not used here)
+            end
+            default: begin
+                if (break_pending) begin
+                    key_down[ps2_key_data] <= 1'b0;
+                    break_pending <= 1'b0;
+                end else begin
+                    key_down[ps2_key_data] <= 1'b1;
+                end
+            end
+        endcase
+    end
+end
+
+/*****************************************************************************
+ *                            Combinational Logic                            *
+ *****************************************************************************/
+
+wire [6:0]  seg0, seg1, seg2;
+wire [23:0] ticks0, ticks1, ticks2;
+wire [3:0]  voice_count;
+
+key_to_note_ticks NoteConverter(
+    .key_down(key_down),
+    .voice_count(voice_count),
+    .seg0(seg0),
+    .seg1(seg1),
+    .seg2(seg2),
+    .ticks0(ticks0),
+    .ticks1(ticks1),
+    .ticks2(ticks2)
+);
+
+assign HEX0 = seg0;
+assign HEX1 = seg1;
+assign HEX2 = seg2;
+assign HEX3 = 7'h7F;
+assign HEX4 = 7'h7F;
+assign HEX5 = 7'h7F;
+assign HEX6 = 7'h7F;
+assign HEX7 = 7'h7F;
+
+waveform_generator SynthCoreModule(
+    .CLOCK_50(CLOCK_50),
+    .resetn(KEY[0]),          // KEY0 low = reset
+    .voice_count(voice_count),
+    .ticks0(ticks0),
+    .ticks1(ticks1),
+    .ticks2(ticks2),
+    .waveform1_select(2'b00), // sine
+    .waveform2_select(2'b01), // saw
+    .audio_out(audio_out)
+);
+
+/*****************************************************************************
+ *                              Internal Modules                             *
+ *****************************************************************************/
+
+PS2_Controller PS2 (
+    .CLOCK_50           (CLOCK_50),
+    .reset              (~KEY[0]),
+
+    .PS2_CLK            (PS2_CLK),
+    .PS2_DAT            (PS2_DAT),
+
+    .received_data      (ps2_key_data),
+    .received_data_en   (ps2_key_pressed)
+);
+
+endmodule

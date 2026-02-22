@@ -1,0 +1,130 @@
+module waveform_generator (
+    input  wire        CLOCK_50,          // core timing
+    input  wire        resetn,            // async active-low reset. Used to reset all counts
+    input  wire [3:0]  voice_count,       // number of active voices (0..3)
+    input  wire [23:0] ticks0,            // pitch of note 1 (ticksPerSample)
+    input  wire [23:0] ticks1,            // pitch of note 2 (ticksPerSample)
+    input  wire [23:0] ticks2,            // pitch of note 3 (ticksPerSample)
+    input  wire [1:0]  waveform1_select,  // 00=sine, 01=saw, 10=tri, 11=square
+    input  wire [1:0]  waveform2_select,  // second waveform for mixing
+    output wire [15:0] audio_out          // mixed output sample
+);
+
+    // Per-voice tick counters and phase indices (0..255)
+    reg [23:0] tickcnt0, tickcnt1, tickcnt2;
+    reg [7:0]  phase0,   phase1,   phase2;
+
+    // Voice 0 phase/tick update
+    always @(posedge CLOCK_50 or negedge resetn) begin
+        if (!resetn) begin
+            tickcnt0 <= 24'd0;
+            phase0   <= 8'd0;
+        end else begin
+            if (voice_count > 0 && ticks0 != 24'd0) begin
+                if (tickcnt0 == 24'd0) begin
+                    tickcnt0 <= ticks0;
+                    phase0   <= phase0 + 8'd1;
+                end else begin
+                    tickcnt0 <= tickcnt0 - 24'd1;
+                end
+            end else begin
+                tickcnt0 <= 24'd0;
+            end
+        end
+    end
+
+    // Voice 1 phase/tick update
+    always @(posedge CLOCK_50 or negedge resetn) begin
+        if (!resetn) begin
+            tickcnt1 <= 24'd0;
+            phase1   <= 8'd0;
+        end else begin
+            if (voice_count > 1 && ticks1 != 24'd0) begin
+                if (tickcnt1 == 24'd0) begin
+                    tickcnt1 <= ticks1;
+                    phase1   <= phase1 + 8'd1;
+                end else begin
+                    tickcnt1 <= tickcnt1 - 24'd1;
+                end
+            end else begin
+                tickcnt1 <= 24'd0;
+            end
+        end
+    end
+
+    // Voice 2 phase/tick update
+    always @(posedge CLOCK_50 or negedge resetn) begin
+        if (!resetn) begin
+            tickcnt2 <= 24'd0;
+            phase2   <= 8'd0;
+        end else begin
+            if (voice_count > 2 && ticks2 != 24'd0) begin
+                if (tickcnt2 == 24'd0) begin
+                    tickcnt2 <= ticks2;
+                    phase2   <= phase2 + 8'd1;
+                end else begin
+                    tickcnt2 <= tickcnt2 - 24'd1;
+                end
+            end else begin
+                tickcnt2 <= 24'd0;
+            end
+        end
+    end
+
+    // Helper function: given a phase and waveform selection, output a 12-bit sample
+    function [11:0] waveform_sample;
+        input [7:0] phase;
+        input [1:0] sel;
+        reg   [11:0] saw, tri, square, sine_approx;
+        begin
+            // Simple 0..max sawtooth (unsigned)
+            saw = {phase, 4'b0000};
+
+            // Simple triangle wave (unsigned)
+            if (phase[7] == 1'b0)
+                tri = {phase, 4'b0000};
+            else
+                tri = {~phase, 4'b0000};
+
+            // Simple square wave (unsigned)
+            square = phase[7] ? 12'hFFF : 12'h000;
+
+            // For now, approximate sine as triangle; can be replaced by a ROM-based sine
+            sine_approx = tri;
+
+            case (sel)
+                2'b00: waveform_sample = sine_approx; // sine
+                2'b01: waveform_sample = saw;         // saw
+                2'b10: waveform_sample = tri;         // triangle
+                2'b11: waveform_sample = square;      // square
+                default: waveform_sample = 12'd0;
+            endcase
+        end
+    endfunction
+
+    // Per-voice samples for each of the two selected waveforms
+    wire [11:0] v0_w1 = waveform_sample(phase0, waveform1_select);
+    wire [11:0] v0_w2 = waveform_sample(phase0, waveform2_select);
+    wire [11:0] v1_w1 = waveform_sample(phase1, waveform1_select);
+    wire [11:0] v1_w2 = waveform_sample(phase1, waveform2_select);
+    wire [11:0] v2_w1 = waveform_sample(phase2, waveform1_select);
+    wire [11:0] v2_w2 = waveform_sample(phase2, waveform2_select);
+
+    // Mix the two waveforms per voice by averaging
+    wire [12:0] v0_mix = (v0_w1 + v0_w2) >> 1;
+    wire [12:0] v1_mix = (v1_w1 + v1_w2) >> 1;
+    wire [12:0] v2_mix = (v2_w1 + v2_w2) >> 1;
+
+    reg [15:0] audio_reg;
+    always @* begin
+        case (voice_count)
+            4'd0: audio_reg = 16'd0;
+            4'd1: audio_reg = {4'd0, v0_mix[11:0]};                                       // single voice
+            4'd2: audio_reg = {4'd0, ((v0_mix + v1_mix) >> 1)[11:0]};                     // average of two
+            default: audio_reg = {4'd0, ((v0_mix + v1_mix + v2_mix) / 3)[11:0]};          // average of three
+        endcase
+    end
+
+    assign audio_out = audio_reg;
+
+endmodule
